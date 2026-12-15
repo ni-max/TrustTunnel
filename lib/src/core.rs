@@ -441,15 +441,7 @@ impl Core {
             "Processing TLS connection from {}",
             client_ip
         );
-        let sni = match acceptor.sni() {
-            Some(s) => s,
-            None => {
-                return Err((
-                    client_id,
-                    "Drop TLS connection due to absence of SNI".to_string(),
-                ))
-            }
-        };
+        let sni = acceptor.sni().unwrap_or_default();
         log_id!(
             trace,
             client_id,

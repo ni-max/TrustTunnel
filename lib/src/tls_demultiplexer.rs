@@ -278,7 +278,23 @@ impl TlsDemux {
             ));
         }
 
-        let (protocol, channel, host, auth) = if let Some(h) = self.subscription_hosts.get(&sni) {
+        // IP literals omit SNI. Keep the actual SNI empty for connection rules.
+        let (protocol, channel, host, auth) = if sni.is_empty() {
+            let (_, host) = self
+                .main_hosts
+                .iter()
+                .next()
+                .filter(|(name, _)| {
+                    self.main_hosts.len() == 1 && name.parse::<std::net::IpAddr>().is_ok()
+                })
+                .ok_or("Missing SNI requires a single IP main host")?;
+            (
+                self.select_enabled_protocol(parsed_alpn.iter(), alpn)?,
+                Channel::Tunnel,
+                host,
+                None,
+            )
+        } else if let Some(h) = self.subscription_hosts.get(&sni) {
             (
                 self.select_enabled_protocol(parsed_alpn.iter(), alpn)?,
                 Channel::Subscription,
@@ -878,6 +894,29 @@ mod tests {
         TlsDemux::new(&settings, &TlsHostsSettings::default())
             .map(|_| ())
             .unwrap();
+    }
+
+    #[test]
+    fn missing_sni_requires_single_ip_host() {
+        for (names, accepted) in [
+            (vec!["192.0.2.1"], true),
+            (vec!["2001:db8::1"], true),
+            (vec!["example.org"], false),
+            (vec!["192.0.2.1", "192.0.2.2"], false),
+        ] {
+            let mut hosts = TlsHostsSettings::default();
+            hosts.main_hosts = names.into_iter().map(|n| make_tls_host(n.into())).collect();
+            let demux = TlsDemux::new(&Settings::default(), &hosts).unwrap();
+            let alpn = [Protocol::Http2.as_alpn().as_bytes()].into_iter();
+            let result = demux.select(alpn, String::new());
+            if accepted {
+                let meta = result.unwrap();
+                assert_eq!(meta.channel, Channel::Tunnel);
+                assert!(meta.sni.is_empty());
+            } else {
+                result.unwrap_err();
+            }
+        }
     }
 
     #[test]
